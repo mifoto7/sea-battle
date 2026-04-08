@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <title>Для милашки 2007 года</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+        }
+
+        #controls {
+            margin-bottom: 20px;
+        }
+
+        .field-container {
+            display: flex;
+            gap: 40px;
+        }
+
+        table.board {
+            border-collapse: collapse;
+        }
+
+        table.board td {
+            width: 30px;
+            height: 30px;
+            text-align: center;
+            vertical-align: middle;
+            border: 1px solid #999;
+            cursor: pointer;
+            user-select: none;
+        }
+
+        table.board td.my-cell {
+            cursor: default;
+        }
+
+        table.board td.empty {
+            background-color: #ffffff;
+        }
+
+        table.board td.ship {
+            background-color: #c0e4ff;
+        }
+
+        table.board td.miss {
+            background-color: #e0e0e0;
+        }
+
+        table.board td.hit {
+            background-color: #ff8080;
+        }
+
+        #status {
+            margin-top: 15px;
+            font-weight: bold;
+        }
+
+        #gameInfo {
+            margin-top: 10px;
+            font-size: 14px;
+        }
+
+        input[type="text"] {
+            padding: 4px 6px;
+        }
+
+        button {
+            padding: 6px 10px;
+            margin-right: 5px;
+        }
+    </style>
+</head>
+<body>
+<h1>Для милашки 2007 года</h1>
+
+<div id="controls">
+    <button id="btnCreate">Создать игру</button>
+    <input type="text" id="joinGameId" placeholder="Код игры" />
+    <button id="btnJoin">Присоединиться</button>
+</div>
+
+<div id="gameInfo"></div>
+<div id="status"></div>
+
+<div class="field-container">
+    <div>
+        <h3>Моё поле</h3>
+        <table id="myBoard" class="board"></table>
+    </div>
+    <div>
+        <h3>Поле противника (кликай для выстрела)</h3>
+        <table id="enemyBoard" class="board"></table>
+    </div>
+</div>
+
+<script>
+    const SIZE = 10;
+
+    let gameId = null;
+    let playerToken = null;
+    let playerNumber = null;
+
+    let pollingIntervalId = null;
+
+    const btnCreate = document.getElementById("btnCreate");
+    const btnJoin = document.getElementById("btnJoin");
+    const joinGameIdInput = document.getElementById("joinGameId");
+    const gameInfoDiv = document.getElementById("gameInfo");
+    const statusDiv = document.getElementById("status");
+
+    const myBoardTable = document.getElementById("myBoard");
+    const enemyBoardTable = document.getElementById("enemyBoard");
+
+    // Создаём пустые таблицы 10x10
+    function createEmptyBoards() {
+        myBoardTable.innerHTML = "";
+        enemyBoardTable.innerHTML = "";
+
+        for (let r = 0; r < SIZE; r++) {
+            const myRow = document.createElement("tr");
+            const enemyRow = document.createElement("tr");
+            for (let c = 0; c < SIZE; c++) {
+                const myCell = document.createElement("td");
+                myCell.classList.add("my-cell", "empty");
+                myCell.dataset.row = r;
+                myCell.dataset.col = c;
+                myRow.appendChild(myCell);
+
+                const enemyCell = document.createElement("td");
+                enemyCell.classList.add("empty");
+                enemyCell.dataset.row = r;
+                enemyCell.dataset.col = c;
+                // Выстрел только по вражескому полю
+                enemyCell.addEventListener("click", onEnemyCellClick);
+                enemyRow.appendChild(enemyCell);
+            }
+            myBoardTable.appendChild(myRow);
+            enemyBoardTable.appendChild(enemyRow);
+        }
+    }
+
+    createEmptyBoards();
+
+    btnCreate.addEventListener("click", async () => {
+        try {
+            const resp = await fetch("/create-game", {
+                method: "POST"
+            });
+            const data = await resp.json();
+            if (data.error) {
+                statusDiv.textContent = "Ошибка: " + data.error;
+                return;
+            }
+            gameId = data.game_id;
+            playerToken = data.player_token;
+            playerNumber = data.player_number;
+            gameInfoDiv.textContent = `Игра создана. Код игры: ${gameId}. Ты игрок №${playerNumber}. Отправь код второму игроку.`;
+            statusDiv.textContent = "Ожидаем второго игрока...";
+            startPolling();
+        } catch (e) {
+            console.error(e);
+            statusDiv.textContent = "Ошибка при создании игры.";
+        }
+    });
+
+    btnJoin.addEventListener("click", async () => {
+        const id = joinGameIdInput.value.trim();
+        if (!id) {
+            statusDiv.textContent = "Введите код игры.";
+            return;
+        }
+        try {
+            const resp = await fetch("/join-game", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({game_id: id})
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                statusDiv.textContent = "Ошибка: " + (data.error || "join_failed");
+                return;
+            }
+            gameId = data.game_id;
+            playerToken = data.player_token;
+            playerNumber = data.player_number;
+            gameInfoDiv.textContent = `Присоединились к игре ${gameId}. Ты игрок №${playerNumber}.`;
+            statusDiv.textContent = "Загрузка состояния игры...";
+            startPolling();
+        } catch (e) {
+            console.error(e);
+            statusDiv.textContent = "Ошибка при присоединении к игре.";
+        }
+    });
+
+    async function onEnemyCellClick(event) {
+        if (!gameId || !playerToken) {
+            statusDiv.textContent = "Сначала создайте игру или присоединитесь.";
+            return;
+        }
+        const cell = event.target;
+        const row = parseInt(cell.dataset.row, 10);
+        const col = parseInt(cell.dataset.col, 10);
+
+        // Делаем ход
+        try {
+            const resp = await fetch("/move", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    game_id: gameId,
+                    player_token: playerToken,
+                    row: row,
+                    col: col
+                })
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                statusDiv.textContent = "Ошибка хода: " + (data.error || "move_failed");
+                return;
+            }
+            statusDiv.textContent = "Результат хода: " + data.result;
+            // После хода сразу запрашиваем состояние
+            await fetchState();
+        } catch (e) {
+            console.error(e);
+            statusDiv.textContent = "Ошибка при отправке хода.";
+        }
+    }
+
+    async function fetchState() {
+        if (!gameId || !playerToken) {
+            return;
+        }
+        try {
+            const url = `/state?game_id=${encodeURIComponent(gameId)}&player_token=${encodeURIComponent(playerToken)}`;
+            const resp = await fetch(url);
+            const data = await resp.json();
+            if (!resp.ok) {
+                statusDiv.textContent = "Ошибка получения состояния: " + (data.error || "state_failed");
+                return;
+            }
+
+            // Обновляем инфо по игре
+            let text = `Игра: ${gameId}. Ты игрок №${data.you_are}. `;
+            if (data.is_over) {
+                if (data.winner === data.you_are) {
+                    text += "Игра окончена: ты выиграл!";
+                } else if (data.winner === null) {
+                    text += "Игра окончена.";
+                } else {
+                    text += `Игра окончена: победил игрок №${data.winner}.`;
+                }
+            } else {
+                text += `Сейчас ход игрока №${data.current_player}.`;
+            }
+            gameInfoDiv.textContent = text;
+
+            // Обновляем поля
+            updateBoard(myBoardTable, data.my_board, showShips=true);
+            updateBoard(enemyBoardTable, data.enemy_board, showShips=false);
+
+        } catch (e) {
+            console.error(e);
+        }
+    }
+
+    function updateBoard(tableElem, boardData, showShips) {
+        // boardData — это массив массивов строк: "empty", "ship", "miss", "hit"
+        const rows = tableElem.rows;
+        for (let r = 0; r < SIZE; r++) {
+            for (let c = 0; c < SIZE; c++) {
+                const cell = rows[r].cells[c];
+                // очищаем старые классы состояний
+                cell.classList.remove("empty", "ship", "miss", "hit");
+                const val = boardData[r][c];
+                if (val === "ship" && !showShips) {
+                    cell.classList.add("empty");
+                } else {
+                    cell.classList.add(val);
+                }
+            }
+        }
+    }
+
+    function startPolling() {
+        if (pollingIntervalId !== null) {
+            clearInterval(pollingIntervalId);
+        }
+        // Каждые 1.5 секунды обновляем состояние
+        fetchState();
+        pollingIntervalId = setInterval(fetchState, 1500);
+    }
+</script>
+
+</body>
+</html>
